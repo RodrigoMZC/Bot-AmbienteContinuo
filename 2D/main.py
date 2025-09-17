@@ -14,7 +14,6 @@ class RobotSimulator:
     """Clase principal que encapsula toda la lógica del simulador"""
     
     def __init__(self):
-        """Inicializar el simulador"""
         # Inicializar pygame
         pg.init()
         
@@ -105,14 +104,13 @@ class RobotSimulator:
 
 
 def main():
-    """Función principal de entrada"""
     try:
         simulator = RobotSimulator()
         simulator.run()
     except KeyboardInterrupt:
-        print("\n⚠️  Simulación interrumpida por el usuario")
+        print("Simulación interrumpida por el usuario")
     except Exception as e:
-        print(f"❌ Error en el simulador: {e}")
+        print(f"Error en el simulador: {e}")
         import traceback
         traceback.print_exc()
     finally:

@@ -40,7 +40,7 @@ class GreedySearch:
     def get_next_target(self, robot_x, robot_y, environment, battery_level):
         """Obtener el siguiente objetivo usando algoritmo voraz"""
         # Actualizar objetos conocidos
-        self.update_known_objects(robot_x, robot_y, environment)#
+        #self.update_known_objects(robot_x, robot_y, environment)#
         
         # Si no hay objetos conocidos, no hay objetivo
         if not self.known_objects:
