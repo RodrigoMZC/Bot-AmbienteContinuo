@@ -31,7 +31,7 @@ ROBOT_LOW_BATTERY_THRESHOLD = 25        # Umbral para cargar automáticamente (%
 
 # SISTEMA DE RECOLECCIÓN
 COLLECTION_TIME = 0.7                  # Tiempo en segundos para recoger objeto
-COLLECTION_DISTANCE = 15               # Distancia mínima para empezar recolección
+COLLECTION_DISTANCE = 20               # Distancia mínima para empezar recolección
 
 # ALGORITMOS DE BÚSQUEDA
 SEARCH_MODE = True                      # Activar modo búsqueda inteligente

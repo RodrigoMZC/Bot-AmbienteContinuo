@@ -1,7 +1,3 @@
-"""
-Simulador de Robot Autónomo Optimizado
-"""
-
 import pygame as pg
 import sys
 from bot import Bot
