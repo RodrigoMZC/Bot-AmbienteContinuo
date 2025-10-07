@@ -1,13 +1,9 @@
-"""
-Robot Autónomo Inteligente
-"""
-
 import pygame as pg
 import random
 import math
 import time
 import config
-from search_algorithm import GreedySearch
+from search_algorithm import AStar
 
 
 class Bot:
@@ -41,6 +37,11 @@ class Bot:
         # Direcciones: 0=derecha, 1=abajo, 2=izquierda, 3=arriba
         self.directions = [(1, 0), (0, 1), (-1, 0), (0, -1)]
         self.current_direction = random.randint(0, 3)
+        
+        # Sistema anti-rebote
+        self.direction_history = []  # Historial de direcciones recientes
+        self.stuck_counter = 0       # Contador de veces que no puede moverse
+        # self.movement_variation = 0  # Variable no utilizada - deshabilitada
     
     def _setup_appearance(self):
         """Configurar la apariencia visual del robot"""
@@ -58,14 +59,29 @@ class Bot:
         """Configurar el sistema de recolección"""
         self.is_collecting = False
         self.collection_timer = 0
-        self.collecting_obstacle = None
+        self.collecting_goal = None
         self.collected_count = 0
         self.interrupted_collection = None
     
     def _setup_ai_system(self):
         """Configurar el sistema de inteligencia artificial"""
-        self.search_algorithm = GreedySearch()
+        self.search_algorithm = AStar()
         self.search_mode = config.SEARCH_MODE
+        
+        # Planificación T+1
+        self.future_states = []  # Estados futuros planificados
+        self.decision_history = []  # Historial de decisiones
+        self.prediction_horizon = config.ASAR_FUTURE_STEPS
+        
+        # Sistema de rastreo de camino
+        self._setup_path_tracking()
+    
+    def _setup_path_tracking(self):
+        """Configurar el sistema de rastreo de camino"""
+        self.path_history = []  # Historial completo del camino
+        self.visited_positions = {}  # Mapa de posiciones visitadas con timestamps
+        self.visited_grid = {}  # Grid de posiciones visitadas para optimización
+        self.last_position = (self.x, self.y)  # Última posición para detectar movimiento
     
     def _setup_boundaries(self):
         """Configurar los límites del área de juego"""
@@ -75,8 +91,306 @@ class Bot:
         self.frame_bottom = config.FRAME_END[1]
     
     
-    def update(self, environment):
+    def _predict_future_states(self, environment):
+        """Predecir estados futuros (T+1, T+2, T+3) para toma de decisiones"""
+        self.future_states = []
+        
+        # Estado actual
+        current_state = {
+            'x': self.x,
+            'y': self.y,
+            'battery': self.battery,
+            'collecting': self.is_collecting,
+            'needs_charging': self.needs_charging
+        }
+        
+        # Simular estados futuros
+        for step in range(1, self.prediction_horizon + 1):
+            future_state = self._simulate_future_state(current_state, step, environment)
+            self.future_states.append(future_state)
+            current_state = future_state  # El siguiente step usa el estado anterior
+        
+        return self.future_states
+    
+    def _simulate_future_state(self, current_state, steps_ahead, environment):
+        """Simular un estado futuro específico"""
+        # Copiar estado actual
+        future_state = current_state.copy()
+        
+        # Predecir consumo de batería
+        battery_drain = config.ROBOT_BATTERY_DRAIN * steps_ahead
+        if current_state['collecting']:
+            battery_drain += config.ROBOT_BATTERY_DRAIN_COLLECTING * steps_ahead
+        
+        future_state['battery'] = max(0, current_state['battery'] - battery_drain)
+        
+        # Predecir si necesitará carga
+        future_state['needs_charging'] = future_state['battery'] <= config.ROBOT_LOW_BATTERY_THRESHOLD
+        
+        # Predecir posición futura basada en el objetivo actual
+        if self.search_algorithm.current_target and not current_state['needs_charging']:
+            target = self.search_algorithm.current_target
+            dx = target['x'] - current_state['x']
+            dy = target['y'] - current_state['y']
+            
+            # Normalizar y multiplicar por velocidad y pasos
+            distance = math.sqrt(dx**2 + dy**2)
+            if distance > 0:
+                move_distance = self.speed * steps_ahead
+                if move_distance >= distance:
+                    future_state['x'] = target['x']
+                    future_state['y'] = target['y']
+                    future_state['collecting'] = True
+                else:
+                    future_state['x'] = current_state['x'] + (dx / distance) * move_distance
+                    future_state['y'] = current_state['y'] + (dy / distance) * move_distance
+        
+        return future_state
+    
+    def _evaluate_decision_quality(self, decision, environment):
+        """Evaluar la calidad de una decisión considerando estados futuros T+1"""
+        if not self.future_states:
+            return 0.5  # Neutral si no hay predicciones
+        
+        score = 0.0
+        
+        # Evaluar cada estado futuro
+        for i, future_state in enumerate(self.future_states):
+            weight = 1.0 / (i + 1)  # Dar más peso a estados cercanos
+            
+            # Evaluar batería futura
+            if future_state['battery'] > config.ROBOT_LOW_BATTERY_THRESHOLD:
+                score += 0.3 * weight
+            
+            # Evaluar progreso hacia objetivos
+            if future_state['collecting']:
+                score += 0.4 * weight
+            elif self.search_algorithm.current_target:
+                target = self.search_algorithm.current_target
+                distance = math.sqrt(
+                    (future_state['x'] - target['x'])**2 + 
+                    (future_state['y'] - target['y'])**2
+                )
+                # Puntuación inversamente proporcional a la distancia
+                score += (0.3 * weight) / (1 + distance / 100)
+            
+            # Penalizar necesidad de carga urgente
+            if future_state['needs_charging']:
+                score -= 0.2 * weight
+        
+        return max(0.0, min(1.0, score))  # Normalizar entre 0 y 1
+    
+    def _make_intelligent_decision(self, environment):
+        """Tomar decisión inteligente considerando T+1"""
+        # Predecir estados futuros
+        self._predict_future_states(environment)
+        
+        # Evaluar la calidad de continuar con la acción actual
+        current_decision = {
+            'action': 'continue',
+            'target': self.search_algorithm.current_target
+        }
+        
+        decision_quality = self._evaluate_decision_quality(current_decision, environment)
+        
+        # Guardar decisión en historial
+        self.decision_history.append({
+            'timestamp': time.time(),
+            'decision': current_decision,
+            'quality': decision_quality,
+            'battery': self.battery,
+            'position': (self.x, self.y)
+        })
+        
+        # Mantener historial limitado
+        if len(self.decision_history) > 10:
+            self.decision_history.pop(0)
+        
+        return decision_quality > 0.6  # Umbral para considerar buena decisión
+    
+    def _update_path_tracking(self):
+        """Actualizar el rastreo del camino del robot"""
+        if not config.PATH_TRACKING_ENABLED:
+            return
+        
+        current_pos = (self.x, self.y)
+        
+        # Solo actualizar si el robot se ha movido significativamente
+        if self._has_moved_significantly(current_pos):
+            self._add_to_path_history(current_pos)
+            self._update_visited_positions_if_enabled(current_pos)
+            self.last_position = current_pos
+    
+    def _has_moved_significantly(self, current_pos):
+        """Verificar si el robot se ha movido lo suficiente para registrar"""
+        if not self.last_position:
+            return True
+        
+        distance = math.sqrt(
+            (current_pos[0] - self.last_position[0])**2 + 
+            (current_pos[1] - self.last_position[1])**2
+        )
+        return distance > 3  # Evitar ruido de pequeños movimientos
+    
+    def _add_to_path_history(self, current_pos):
+        """Agregar posición actual al historial del camino"""
+        self.path_history.append({
+            'x': current_pos[0],
+            'y': current_pos[1],
+            'timestamp': time.time(),
+            'battery': self.battery,
+            'collecting': self.is_collecting
+        })
+        # Nota: Sin límites - camino completamente permanente
+    
+    def _update_visited_positions_if_enabled(self, current_pos):
+        """Actualizar posiciones visitadas si está habilitado"""
+        if config.PATH_AVOIDANCE_ENABLED:
+            self._update_visited_positions(current_pos, time.time())
+    
+    def _update_visited_positions(self, position, timestamp):
+        """Actualizar el mapa de posiciones visitadas"""
+        # Convertir a grid para optimización
+        grid_x = int(position[0] // config.VISITED_GRID_SIZE)
+        grid_y = int(position[1] // config.VISITED_GRID_SIZE)
+        grid_key = (grid_x, grid_y)
+        
+        # Agregar o actualizar posición visitada
+        self.visited_positions[position] = timestamp
+        
+        # Actualizar grid de visitados
+        if grid_key not in self.visited_grid:
+            self.visited_grid[grid_key] = []
+        
+        self.visited_grid[grid_key].append({
+            'position': position,
+            'timestamp': timestamp
+        })
+        
+        # Limpiar posiciones antiguas
+        self._cleanup_old_visited_positions(timestamp)
+    
+    def _cleanup_old_visited_positions(self, current_time):
+        """Limpiar posiciones visitadas que ya son demasiado antiguas"""
+        cutoff_time = current_time - config.VISITED_DECAY_TIME
+        
+        # Limpiar posiciones visitadas
+        positions_to_remove = []
+        for pos, timestamp in self.visited_positions.items():
+            if timestamp < cutoff_time:
+                positions_to_remove.append(pos)
+        
+        for pos in positions_to_remove:
+            del self.visited_positions[pos]
+        
+        # Limpiar grid
+        for grid_key in list(self.visited_grid.keys()):
+            grid_positions = self.visited_grid[grid_key]
+            valid_positions = [
+                entry for entry in grid_positions 
+                if entry['timestamp'] >= cutoff_time
+            ]
+            
+            if valid_positions:
+                self.visited_grid[grid_key] = valid_positions
+            else:
+                del self.visited_grid[grid_key]
+    
+    def _get_position_visit_penalty(self, x, y):
+        """Obtener penalización por haber visitado una posición"""
+        if not config.PATH_AVOIDANCE_ENABLED:
+            return 0.0
+        
+        current_time = time.time()
+        penalty = 0.0
+        visit_count = 0
+        
+        # Verificar en un radio alrededor de la posición
+        check_radius = config.VISITED_GRID_SIZE * 2.0  # Radio más amplio
+        
+        for (pos_x, pos_y), timestamp in self.visited_positions.items():
+            distance = math.sqrt((x - pos_x)**2 + (y - pos_y)**2)
+            
+            if distance <= check_radius:
+                visit_count += 1
+                # Calcular penalización basada en tiempo transcurrido
+                time_elapsed = current_time - timestamp
+                time_factor = max(0.1, 1 - (time_elapsed / config.VISITED_DECAY_TIME))  # Mínimo 0.1
+                distance_factor = max(0.1, 1 - (distance / check_radius))
+                
+                # Penalización base
+                position_penalty = config.VISITED_PENALTY_FACTOR * time_factor * distance_factor
+                
+                # Penalización extra por densidad de visitas
+                if visit_count > 1:
+                    density_penalty = (visit_count - 1) * 0.5
+                    position_penalty *= (1 + density_penalty)
+                
+                penalty += position_penalty
+        
+        # Penalización extra por estar cerca de bordes si ya se visitaron
+        if visit_count > 0:
+            border_penalty = self._get_border_penalty(x, y)
+            penalty += border_penalty
+        
+        # Bonificación por explorar áreas completamente nuevas
+        if visit_count == 0:
+            unexplored_bonus = self._get_exploration_bonus(x, y)
+            penalty -= unexplored_bonus  # Bonus negativo (reduce el costo)
+        
+        return max(0.0, penalty)
+    
+    def _get_border_penalty(self, x, y):
+        """Calcular penalización por estar cerca de bordes ya explorados"""
+        border_distance = min(
+            x - self.frame_left,
+            y - self.frame_top,
+            self.frame_right - x,
+            self.frame_bottom - y
+        )
+        
+        # Si está cerca del borde (menos de 50 píxeles)
+        if border_distance < 50:
+            # Verificar si hay visitas cerca de este borde
+            nearby_visits = 0
+            check_radius = 40
+            
+            for (pos_x, pos_y) in self.visited_positions.keys():
+                if math.sqrt((x - pos_x)**2 + (y - pos_y)**2) <= check_radius:
+                    nearby_visits += 1
+            
+            if nearby_visits > 0:
+                # Más penalización cuanto más cerca del borde y más visitas
+                border_factor = (50 - border_distance) / 50.0
+                visit_factor = min(nearby_visits / 5.0, 1.0)
+                return config.BORDER_PENALTY_FACTOR * border_factor * visit_factor
+        
+        return 0.0
+    
+    def _get_exploration_bonus(self, x, y):
+        """Calcular bonificación por explorar áreas nuevas"""
+        # Verificar qué tan lejos está de cualquier posición visitada
+        min_distance_to_visited = float('inf')
+        
+        for (pos_x, pos_y) in self.visited_positions.keys():
+            distance = math.sqrt((x - pos_x)**2 + (y - pos_y)**2)
+            min_distance_to_visited = min(min_distance_to_visited, distance)
+        
+        # Si está lejos de cualquier lugar visitado, dar bonificación
+        if min_distance_to_visited > config.VISITED_GRID_SIZE * 2:
+            exploration_factor = min(min_distance_to_visited / 100.0, 1.0)
+            return config.EXPLORATION_BONUS * exploration_factor
+        
+        return 0.0
+    
+    def update(self, environment, escaping_objects=None):
         """Actualizar el estado del robot"""
+        # Guardar referencia a objetos fugitivos
+        self.escaping_objects = escaping_objects
+        
+        # Actualizar rastreo de camino
+        self._update_path_tracking()
+        
         # Verificaciones básicas
         if not self._basic_checks(environment):
             return
@@ -189,7 +503,7 @@ class Bot:
         return True
     
     def _handle_movement(self, environment):
-        """Manejar el movimiento del robot"""
+        """Manejar el movimiento del robot con planificación T+1"""
         # Verificar recolección nuevamente
         if not self.is_collecting:
             self._check_collection_start(environment)
@@ -197,11 +511,73 @@ class Bot:
         if self.is_collecting:
             return
         
-        # Movimiento inteligente o aleatorio
-        if self.search_mode and self._try_intelligent_movement(environment):
+        # NUEVA LÓGICA: Perseguir objetos fugitivos si existen
+        if self.escaping_objects and self._try_pursue_escaping_objects():
             return
         
+        # Tomar decisión inteligente considerando T+1
+        if self.search_mode:
+            good_decision = self._make_intelligent_decision(environment)
+            
+            if good_decision and self._try_intelligent_movement(environment):
+                return
+            else:
+                # Si la decisión no es buena, recalcular estrategia
+                self.search_algorithm.clear_target()
+                if self._try_intelligent_movement(environment):
+                    return
+        
+        # Movimiento aleatorio como respaldo
         self._try_random_movement()
+    
+    def _try_pursue_escaping_objects(self):
+        """Intentar perseguir objetos fugitivos - SELECCIÓN DINÁMICA DEL MÁS CERCANO"""
+        if not self.escaping_objects or not self.escaping_objects.objects:
+            return False
+        
+        # SIEMPRE buscar el objeto más cercano (cambio dinámico de objetivo)
+        nearest_obj = None
+        min_distance = float('inf')
+        
+        for obj in self.escaping_objects.objects:
+            distance = self._calculate_distance(self.x, self.y, obj.x, obj.y)
+            
+            # Priorizar objetos que están escapando, pero considerar TODOS los cercanos
+            priority_distance = distance
+            if obj.is_escaping:
+                priority_distance *= 0.7  # Dar algo de prioridad a objetos que están escapando
+            
+            # CAMBIO DINÁMICO: Siempre seleccionar el más cercano disponible
+            if priority_distance < min_distance and distance < config.VISION_RANGE:
+                min_distance = distance
+                nearest_obj = obj
+        
+        if nearest_obj and min_distance < config.VISION_RANGE:
+            # Calcular dirección hacia el objeto más cercano (puede cambiar cada frame)
+            dx = nearest_obj.x - self.x
+            dy = nearest_obj.y - self.y
+            
+            # Determinar dirección principal (4 direcciones)
+            if abs(dx) > abs(dy):
+                # Movimiento horizontal prioritario
+                if dx > 0:
+                    target_direction = 0  # derecha
+                else:
+                    target_direction = 2  # izquierda
+            else:
+                # Movimiento vertical prioritario
+                if dy > 0:
+                    target_direction = 1  # abajo
+                else:
+                    target_direction = 3  # arriba
+            
+            # Intentar mover en esa dirección
+            self.current_direction = target_direction
+            if self._try_move():
+                self._consume_battery(config.ROBOT_BATTERY_DRAIN)
+                return True
+        
+        return False
     
     # ===============================
     # MÉTODOS AUXILIARES OPTIMIZADOS
@@ -230,7 +606,9 @@ class Bot:
     
     def _try_intelligent_movement(self, environment):
         """Intentar movimiento inteligente usando algoritmo de búsqueda"""
-        target = self.search_algorithm.get_next_target(self.x, self.y, environment, self.battery)
+        target = self.search_algorithm.get_next_target(
+            self.x, self.y, environment, self.battery, self
+        )
         
         if not target:
             return False
@@ -246,12 +624,126 @@ class Bot:
         return False
     
     def _try_random_movement(self):
-        """Intentar movimiento aleatorio"""
+        """Intentar movimiento aleatorio con anti-rebote"""
         if not self._try_move():
-            self.current_direction = random.randint(0, 3)
+            self.stuck_counter += 1
+            # Si está atrapado, usar lógica anti-rebote
+            if self.stuck_counter >= 3:
+                self._apply_anti_bounce_logic()
+            else:
+                self._choose_smart_direction()
         else:
+            self.stuck_counter = 0
             self._consume_battery(config.ROBOT_BATTERY_DRAIN)
             self.is_charging = False
+            
+            # COMENTADO: Variación de movimiento deshabilitada
+            # if random.random() < 0.1:  # 10% de probabilidad
+            #     self._add_movement_variation()
+    
+    def _choose_smart_direction(self):
+        """Elegir una nueva dirección evitando patrones de rebote"""
+        self._update_direction_history()
+        
+        # Detectar y romper patrones de rebote
+        if self._detect_and_break_patterns():
+            return
+        
+        # Seleccionar dirección disponible
+        available_directions = self._get_available_directions()
+        self.current_direction = random.choice(available_directions) if available_directions else random.randint(0, 3)
+    
+    def _update_direction_history(self):
+        """Actualizar historial de direcciones"""
+        self.direction_history.append(self.current_direction)
+        if len(self.direction_history) > 8:
+            self.direction_history.pop(0)
+    
+    def _detect_and_break_patterns(self):
+        """Detectar patrones de rebote y romperlos si es necesario"""
+        # Patrón simple A-B-A
+        if len(self.direction_history) >= 3:
+            recent = self.direction_history[-3:]
+            if recent[0] == recent[2] and recent[0] != recent[1]:
+                self._break_bounce_pattern(recent[0], recent[1])
+                return True
+        
+        # Patrón complejo A-B-A-B
+        if len(self.direction_history) >= 4:
+            recent = self.direction_history[-4:]
+            if (recent[0] == recent[2] and recent[1] == recent[3] and recent[0] != recent[1]):
+                self._break_bounce_pattern(recent[0], recent[1])
+                return True
+        
+        return False
+    
+    def _get_available_directions(self):
+        """Obtener direcciones disponibles evitando patrones recientes"""
+        opposite_direction = (self.current_direction + 2) % 4
+        available_directions = [d for d in range(4) if d != opposite_direction]
+        
+        # Evitar direcciones usadas recientemente
+        if len(self.direction_history) >= 2:
+            recent_directions = self.direction_history[-2:]
+            less_used = [d for d in available_directions if d not in recent_directions]
+            if less_used:
+                available_directions = less_used
+        
+        return available_directions
+    
+    def _break_bounce_pattern(self, dir1, dir2):
+        """Romper un patrón de rebote eligiendo una dirección perpendicular"""
+        # Encontrar direcciones que no sean dir1 ni dir2
+        other_directions = [d for d in range(4) if d != dir1 and d != dir2]
+        
+        if other_directions:
+            self.current_direction = random.choice(other_directions)
+            # Resetear historial para evitar influencia del patrón anterior
+            self.direction_history = []
+        else:
+            self.current_direction = random.randint(0, 3)
+    
+    def _apply_anti_bounce_logic(self):
+        """Aplicar lógica especial cuando está muy atrapado"""
+        # Calcular centro del área
+        center_x = (self.frame_left + self.frame_right) / 2
+        center_y = (self.frame_top + self.frame_bottom) / 2
+        
+        # Calcular dirección hacia el centro
+        dx = center_x - self.x
+        dy = center_y - self.y
+        
+        # Elegir dirección que más se acerque al centro
+        if abs(dx) > abs(dy):
+            target_direction = 0 if dx > 0 else 2  # Derecha o Izquierda
+        else:
+            target_direction = 1 if dy > 0 else 3  # Abajo o Arriba
+        
+        # Verificar si esa dirección es válida
+        old_direction = self.current_direction
+        self.current_direction = target_direction
+        
+        if not self._can_move_in_direction(target_direction):
+            # Si no puede ir hacia el centro, probar direcciones perpendiculares
+            perpendicular_dirs = [(target_direction + 1) % 4, (target_direction + 3) % 4]
+            for direction in perpendicular_dirs:
+                if self._can_move_in_direction(direction):
+                    self.current_direction = direction
+                    break
+            else:
+                # Como último recurso, dirección aleatoria
+                self.current_direction = random.randint(0, 3)
+        
+        # Resetear contadores
+        self.stuck_counter = 0
+        self.direction_history = []
+    
+    def _can_move_in_direction(self, direction):
+        """Verificar si puede moverse en una dirección específica"""
+        dx, dy = self.directions[direction]
+        new_x = self.x + dx * self.speed
+        new_y = self.y + dy * self.speed
+        return self._is_position_valid(new_x, new_y)
     
     def _try_move(self):
         """Intentar mover en la dirección actual"""
@@ -327,28 +819,7 @@ class Bot:
         """Mover hacia la estación de carga"""
         station_center = self._get_charging_station_center()
         self._move_to_position(station_center[0], station_center[1])
-    
-    # Mantener métodos públicos para compatibilidad
-    def check_charging_station(self):
-        """Método público mantenido para compatibilidad"""
-        self._check_charging_station()
-    
-    def move_to_charging_station(self):
-        """Método público mantenido para compatibilidad"""
-        self._move_to_charging_station()
-    
-    def get_direction_to_position(self, target_x, target_y):
-        """Método público mantenido para compatibilidad"""
-        return self._get_direction_to_position(target_x, target_y)
-    
-    def check_collection(self, environment):
-        """Método público mantenido para compatibilidad"""
-        self._check_collection_start(environment)
-    
-    def collect_goal(self, environment):
-        """Método público mantenido para compatibilidad"""
-        self._complete_collection(environment)
-    
+
     def reset(self):
         """Reiniciar el robot a su estado inicial"""
         # Posición inicial centrada
@@ -357,6 +828,11 @@ class Bot:
         
         # Reiniciar dirección
         self.current_direction = random.randint(0, 3)
+        
+        # Reiniciar sistema anti-rebote
+        self.direction_history = []
+        self.stuck_counter = 0
+        # self.movement_variation = 0  # Variable no utilizada - deshabilitada
         
         # Reiniciar batería y estados
         self.battery = config.ROBOT_BATTERY_MAX
@@ -368,15 +844,31 @@ class Bot:
         self.interrupted_collection = None
         self.collected_count = 0
         
+        # Reiniciar planificación T+1
+        self.future_states = []
+        self.decision_history = []
+        
+        # Reiniciar rastreo de camino
+        self.path_history = []
+        self.visited_positions = {}
+        self.visited_grid = {}
+        self.last_position = (self.x, self.y)
+        
         # Reiniciar algoritmo de búsqueda
         self.search_algorithm.reset()
     
     def draw(self, display):
         """Dibujar el robot con todos sus elementos visuales"""
+        # Dibujar áreas visitadas PRIMERO (fondo)
+        self._draw_visited_areas(display)
+        
+        # Dibujar camino ENCIMA de las áreas visitadas (NUNCA debe ser tapado)
+        self._draw_path_history(display)
+        
         # Determinar color del robot según su estado
         robot_color = self._get_robot_color()
         
-        # Dibujar elementos en orden
+        # Dibujar robot y sus elementos
         self._draw_robot_body(display, robot_color)
         self._draw_direction_indicator(display)
         self._draw_battery_bar(display)
@@ -471,3 +963,47 @@ class Bot:
             interrupted_obj = self.interrupted_collection['goal']
             pg.draw.line(display, (255, 100, 255), (self.x, self.y), (interrupted_obj['x'], interrupted_obj['y']), 3)
             pg.draw.circle(display, (255, 100, 255), (interrupted_obj['x'], interrupted_obj['y']), interrupted_obj['radio'] + 8, 3)
+    
+    def _draw_path_history(self, display):
+        """Dibujar el historial completo del camino - OPTIMIZADO"""
+        if not config.PATH_TRACKING_ENABLED or len(self.path_history) < 2:
+            return
+        
+        # Convertir todos los puntos a coordenadas enteras
+        points = [(int(point['x']), int(point['y'])) for point in self.path_history]
+        
+        # Dibujar línea continua permanente
+        try:
+            pg.draw.lines(display, config.PATH_LINE_COLOR, False, points, config.PATH_LINE_WIDTH)
+        except ValueError:
+            # Fallback: dibujar líneas individuales si hay error
+            for i in range(len(points) - 1):
+                pg.draw.line(display, config.PATH_LINE_COLOR, points[i], points[i + 1], config.PATH_LINE_WIDTH)
+        
+        # Dibujar puntos de recolección
+        for point in self.path_history:
+            if point.get('collecting', False):
+                pg.draw.circle(display, (255, 165, 0), (int(point['x']), int(point['y'])), 3)
+    
+    def _draw_visited_areas(self, display):
+        """Dibujar áreas visitadas de forma optimizada"""
+        if not config.PATH_AVOIDANCE_ENABLED or not self.visited_grid:
+            return
+        
+        # Superficie con transparencia fija
+        visited_surface = pg.Surface((config.SCREEN_WIDTH, config.SCREEN_HEIGHT), pg.SRCALPHA)
+        
+        # Color fijo muy transparente que no interfiere con el camino
+        AREA_COLOR = (50, 50, 100, 30)
+        
+        # Dibujar todas las áreas visitadas
+        for grid_key, grid_entries in self.visited_grid.items():
+            if grid_entries:  # Si hay entradas
+                grid_x, grid_y = grid_key
+                world_x = grid_x * config.VISITED_GRID_SIZE
+                world_y = grid_y * config.VISITED_GRID_SIZE
+                
+                rect = pg.Rect(world_x, world_y, config.VISITED_GRID_SIZE, config.VISITED_GRID_SIZE)
+                pg.draw.rect(visited_surface, AREA_COLOR, rect)
+        
+        display.blit(visited_surface, (0, 0))

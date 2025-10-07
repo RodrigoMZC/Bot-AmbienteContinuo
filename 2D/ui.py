@@ -5,7 +5,6 @@ Interfaz de Usuario Optimizada
 import pygame as pg
 import config
 
-
 class UI:
     """Interfaz de usuario optimizada para el simulador de robot"""
     
@@ -32,7 +31,7 @@ class UI:
     
     def _setup_fonts(self):
         """Configurar fuentes para diferentes elementos"""
-        self.font_normal = pg.font.Font(None, 24)
+        self.font_normal = pg.font.Font(None, 24)  # Vuelta al tamaño normal
         self.font_large = pg.font.Font(None, 48)
         self.font_small = pg.font.Font(None, 20)
     
@@ -54,10 +53,10 @@ class UI:
         }
     
     def _setup_info_panel(self):
-        """Configurar panel de información"""
-        self.info_panel_x = 650
-        self.info_panel_y = 30
-        self.info_line_height = 25
+        """Configurar panel de información en el lado derecho"""
+        self.info_panel_x = config.SCREEN_WIDTH - 250  # Lado derecho con margen
+        self.info_panel_y = 80  # Debajo de los botones
+        self.info_line_height = 22  # Un poco más espacioso
     
     def draw(self, display, bot=None):
         """Dibujar toda la interfaz de usuario"""
@@ -65,67 +64,64 @@ class UI:
         
         if bot:
             self._draw_info_panel(display, bot)
-            self._draw_status_display(display, bot)
     
     def _draw_buttons(self, display):
-        """Dibujar botones de control con efectos visuales"""
-        buttons = [
+        """Dibujar botones de control"""
+        button_configs = [
             (self.inicio_button_rect, "Inicio", self.colors['inicio']),
             (self.detener_button_rect, "Detener", self.colors['detener']),
             (self.reinicio_button_rect, "Reinicio", self.colors['reinicio'])
         ]
         
-        for rect, text, color in buttons:
-            # Sombra del botón
+        for rect, text, color in button_configs:
+            # Sombra
             shadow_rect = pg.Rect(rect.x + 2, rect.y + 2, rect.width, rect.height)
             pg.draw.rect(display, (0, 0, 0, 64), shadow_rect, 0, 5)
             
             # Botón principal
             pg.draw.rect(display, color, rect, 0, 5)
             
-            # Texto del botón
+            # Texto centrado
             text_surface = self.font_normal.render(text, True, self.colors['text'])
             text_rect = text_surface.get_rect(center=rect.center)
             display.blit(text_surface, text_rect)
     
     def _draw_info_panel(self, display, bot):
-        """Dibujar panel de información del robot"""
+        """Dibujar panel de información en el lado derecho"""
         info_lines = self._get_info_lines(bot)
         
-        # Calcular tamaño del panel
-        panel_width = 240
-        panel_height = len(info_lines) * self.info_line_height + 20
+        # Panel más grande en el lado derecho
+        panel_width = 230  # Más ancho
+        panel_height = len(info_lines) * self.info_line_height + 20  # Más padding
         
-        # Fondo del panel con transparencia
+        # Fondo del panel más visible pero elegante
         panel_surface = pg.Surface((panel_width, panel_height))
-        panel_surface.set_alpha(128)
+        panel_surface.set_alpha(120)  # Un poco menos transparente
         panel_surface.fill((0, 0, 0))
         display.blit(panel_surface, (self.info_panel_x - 10, self.info_panel_y - 10))
         
-        # Dibujar líneas de información
+        # Dibujar líneas de información con mejor espaciado
         for i, (text, color) in enumerate(info_lines):
             y_pos = self.info_panel_y + i * self.info_line_height
-            text_surface = self.font_normal.render(text, True, color)
+            text_surface = self.font_normal.render(text, True, color)  # Fuente normal
             display.blit(text_surface, (self.info_panel_x, y_pos))
     
     def _get_info_lines(self, bot):
-        """Obtener líneas de información del robot"""
+        """Obtener líneas de información del robot de forma compacta"""
         info_lines = []
         
-        # Información básica
+        # Información básica más compacta
         info_lines.append((f"Batería: {bot.battery:.1f}%", self._get_battery_color(bot.battery)))
         info_lines.append((f"Recogidos: {bot.collected_count}/{config.NUM_GOALS}", self.colors['text']))
         
-        # Progreso de recolección
+        # Estado actual
+        status_text, status_color = self._get_robot_status(bot)
+        info_lines.append((status_text, status_color))
+        
+        # Progreso de recolección si está activo
         if bot.is_collecting:
             progress = (bot.collection_timer / config.COLLECTION_TIME) * 100
             info_lines.append((f"Progreso: {progress:.0f}%", self.colors['collecting']))
-        
-        # Información del algoritmo
-        if bot.search_mode:
-            stats = bot.search_algorithm.get_stats()
-            info_lines.append((f"Objetos conocidos: {stats['known_objects']}", self.colors['text_secondary']))
-            info_lines.append((f"Tiene objetivo: {'Sí' if stats['has_target'] else 'No'}", self.colors['text_secondary']))
         
         return info_lines
     
@@ -138,22 +134,6 @@ class UI:
         else:
             return self.colors['low_battery']
     
-    def _draw_status_display(self, display, bot):
-        """Dibujar estado actual del robot"""
-        status_text, status_color = self._get_robot_status(bot)
-        
-        # Fondo para el estado
-        status_surface = self.font_normal.render(status_text, True, status_color)
-        status_rect = status_surface.get_rect()
-        status_rect.x = self.info_panel_x
-        status_rect.y = self.info_panel_y + 150
-        
-        # Fondo semitransparente
-        bg_rect = pg.Rect(status_rect.x - 5, status_rect.y - 5, status_rect.width + 10, status_rect.height + 10)
-        pg.draw.rect(display, (0, 0, 0, 128), bg_rect, 0, 3)
-        
-        display.blit(status_surface, status_rect)
-    
     def _get_robot_status(self, bot):
         """Obtener texto y color del estado del robot"""
         if bot.is_charging:
@@ -161,31 +141,14 @@ class UI:
         elif bot.needs_charging:
             return "Estado: Buscando carga", self.colors['needs_charging']
         elif bot.interrupted_collection:
-            return "Estado: Regresando a recoger", self.colors['interrupted']
+            return "Estado: Regresando", self.colors['interrupted']
         elif bot.is_collecting:
-            progress = (bot.collection_timer / config.COLLECTION_TIME) * 100
-            return f"Estado: Recogiendo ({progress:.0f}%)", self.colors['collecting']
+            return "Estado: Recogiendo", self.colors['collecting']
         elif bot.battery <= 0:
             return "Estado: Sin batería", self.colors['low_battery']
         elif bot.search_mode and bot.search_algorithm.current_target:
             return "Estado: Buscando objetivo", self.colors['exploring']
         else:
             return "Estado: Explorando", self.colors['text']
-    
-    def handle_click(self, pos):
-        """Manejar clics en botones"""
-        if self.inicio_button_rect.collidepoint(pos):
-            return 'inicio'
-        elif self.detener_button_rect.collidepoint(pos):
-            return 'detener'
-        elif self.reinicio_button_rect.collidepoint(pos):
-            return 'reinicio'
-        return None
-    
-    def get_button_info(self):
-        """Obtener información de todos los botones"""
-        return {
-            'inicio': {'rect': self.inicio_button_rect, 'color': self.colors['inicio']},
-            'detener': {'rect': self.detener_button_rect, 'color': self.colors['detener']},
-            'reinicio': {'rect': self.reinicio_button_rect, 'color': self.colors['reinicio']}
-        }
+
+
