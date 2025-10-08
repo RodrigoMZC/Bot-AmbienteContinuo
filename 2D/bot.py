@@ -3,7 +3,7 @@ import random
 import math
 import time
 import config
-from search_algorithm import AStar
+from search_algorithm import ASARPathfinder
 
 
 class Bot:
@@ -65,7 +65,7 @@ class Bot:
     
     def _setup_ai_system(self):
         """Configurar el sistema de inteligencia artificial"""
-        self.search_algorithm = AStar()
+        self.search_algorithm = ASARPathfinder()
         self.search_mode = config.SEARCH_MODE
         
         # Planificación T+1
@@ -605,53 +605,388 @@ class Bot:
         self.collecting_goal = None
     
     def _try_intelligent_movement(self, environment):
-        """Intentar movimiento inteligente usando algoritmo de búsqueda"""
+        """MOVIMIENTO INTELIGENTE CON DETECCIÓN DE BLOQUEOS"""
+        # ESTRATEGIA ANTI-BORDEADO: Si está muy cerca de bordes, ir al centro
+        if self._is_too_close_to_borders():
+            if self._try_move_towards_center():
+                self._consume_battery(config.ROBOT_BATTERY_DRAIN)
+                return True
+        
+        # Obtener objetivo usando búsqueda simplificada
         target = self.search_algorithm.get_next_target(
-            self.x, self.y, environment, self.battery, self
+            self.x, self.y, environment
         )
         
         if not target:
-            return False
+            # Sin objetivo: movimiento simple hacia el centro
+            return self._try_simple_center_movement()
         
+        # Con objetivo: usar dirección DIRECTA
         target_direction = self.search_algorithm.get_direction_to_target(self.x, self.y)
         
         if target_direction is not None:
             self.current_direction = target_direction
+            
+            # Intentar moverse en esa dirección
             if self._try_move():
                 self._consume_battery(config.ROBOT_BATTERY_DRAIN)
+                return True
+            else:
+                # Si no puede moverse, probar direcciones alternativas
+                return self._try_alternative_directions(target_direction)
+        
+        # Si no hay dirección válida, explorar
+        return self._try_simple_center_movement()
+    
+    def _try_alternative_directions(self, blocked_direction):
+        """Intentar direcciones alternativas cuando la dirección principal está bloqueada"""
+        # Probar las otras 3 direcciones en orden de preferencia
+        alternative_directions = []
+        
+        for direction in range(4):
+            if direction != blocked_direction:
+                alternative_directions.append(direction)
+        
+        # Probar cada dirección alternativa
+        for direction in alternative_directions:
+            self.current_direction = direction
+            if self._try_move():
+                self._consume_battery(config.ROBOT_BATTERY_DRAIN)
+                return True
+        
+        return False  # No pudo moverse en ninguna dirección
+    
+    def _try_simple_center_movement(self):
+        """Movimiento simple y directo hacia el centro - SIN patrones erráticos"""
+        center_x = (config.FRAME_START[0] + config.FRAME_END[0]) / 2
+        center_y = (config.FRAME_START[1] + config.FRAME_END[1]) / 2
+        
+        # Crear objetivo persistente hacia el centro
+        if not hasattr(self, '_simple_exploration_target'):
+            self._simple_exploration_target = {'x': center_x, 'y': center_y}
+        
+        # Verificar si está cerca del centro
+        distance_to_center = math.sqrt(
+            (self.x - center_x)**2 + (self.y - center_y)**2
+        )
+        
+        # Si está cerca del centro, crear nuevo objetivo en área central
+        if distance_to_center < 50:
+            # Alternar entre esquinas del área central para exploración sistemática
+            if not hasattr(self, '_exploration_corner'):
+                self._exploration_corner = 0
+            
+            corners = [
+                (center_x - 80, center_y - 60),  # Superior izquierda
+                (center_x + 80, center_y - 60),  # Superior derecha  
+                (center_x + 80, center_y + 60),  # Inferior derecha
+                (center_x - 80, center_y + 60),  # Inferior izquierda
+            ]
+            
+            corner = corners[self._exploration_corner % 4]
+            self._simple_exploration_target = {'x': corner[0], 'y': corner[1]}
+            self._exploration_corner += 1
+        
+        # Calcular dirección hacia el objetivo simple
+        target_x = self._simple_exploration_target['x']
+        target_y = self._simple_exploration_target['y']
+        
+        dx = target_x - self.x
+        dy = target_y - self.y
+        
+        # Usar dirección predominante para evitar zigzag
+        if abs(dx) > abs(dy) + 15:  # Margen para evitar cambios constantes
+            self.current_direction = 0 if dx > 0 else 2  # derecha o izquierda
+        elif abs(dy) > abs(dx) + 15:
+            self.current_direction = 1 if dy > 0 else 3  # abajo o arriba
+        else:
+            # Si está muy cerca, mantener la dirección actual
+            pass  # No cambiar dirección
+        
+        if self._try_move():
+            self._consume_battery(config.ROBOT_BATTERY_DRAIN)
             return True
         
         return False
     
+    def _is_stuck_in_pattern(self):
+        """Detectar si el robot está atascado en un patrón repetitivo"""
+        if len(self.path_history) < 10:
+            return False
+        
+        # Verificar los últimos 10 movimientos
+        recent_positions = self.path_history[-10:]
+        
+        # Verificar patrón vertical (arriba-abajo repetitivo)
+        vertical_changes = 0
+        horizontal_changes = 0
+        
+        for i in range(1, len(recent_positions)):
+            prev_pos = recent_positions[i-1]
+            curr_pos = recent_positions[i]
+            
+            # Acceder a las coordenadas como diccionario
+            dx = abs(curr_pos['x'] - prev_pos['x'])
+            dy = abs(curr_pos['y'] - prev_pos['y'])
+            
+            if dy > dx:
+                vertical_changes += 1
+            else:
+                horizontal_changes += 1
+        
+        # Si más del 70% son movimientos verticales, está atascado
+        if vertical_changes > horizontal_changes * 2:
+            return True
+        
+        # Verificar si está en una área pequeña (radio < 100)
+        if len(recent_positions) >= 5:
+            min_x = min(pos['x'] for pos in recent_positions)
+            max_x = max(pos['x'] for pos in recent_positions)
+            min_y = min(pos['y'] for pos in recent_positions)
+            max_y = max(pos['y'] for pos in recent_positions)
+            
+            area_width = max_x - min_x
+            area_height = max_y - min_y
+            
+            if area_width < 80 and area_height < 80:
+                return True
+        
+        return False
+    
+    def _try_escape_stuck_pattern(self):
+        """Intentar escapar de un patrón atascado"""
+        # Calcular centro del mapa
+        center_x = (config.FRAME_START[0] + config.FRAME_END[0]) / 2
+        center_y = (config.FRAME_START[1] + config.FRAME_END[1]) / 2
+        
+        # Si está en el lado derecho, forzar movimiento hacia la izquierda
+        if self.x > config.FRAME_END[0] * 0.6:
+            escape_x = center_x - 100  # Punto más a la izquierda del centro
+            escape_y = center_y + random.randint(-100, 100)
+        else:
+            # Elegir un punto aleatorio en el centro
+            escape_x = center_x + random.randint(-150, 150)
+            escape_y = center_y + random.randint(-150, 150)
+        
+        # Asegurar que esté dentro de límites
+        margin = 80
+        escape_x = max(config.FRAME_START[0] + margin, 
+                      min(config.FRAME_END[0] - margin, escape_x))
+        escape_y = max(config.FRAME_START[1] + margin, 
+                      min(config.FRAME_END[1] - margin, escape_y))
+        
+        # Calcular dirección hacia punto de escape
+        dx = escape_x - self.x
+        dy = escape_y - self.y
+        
+        # Priorizar movimiento horizontal si está atascado verticalmente
+        if abs(dx) > 20:  # Movimiento horizontal prioritario
+            target_direction = 0 if dx > 0 else 2  # derecha o izquierda
+        else:
+            target_direction = 1 if dy > 0 else 3  # abajo o arriba
+        
+        # Intentar mover en esa dirección
+        old_direction = self.current_direction
+        self.current_direction = target_direction
+        
+        if self._try_move():
+            # NUNCA borrar historial - mantener línea de recorrido completa
+            return True
+        else:
+            self.current_direction = old_direction
+            return False
+    
+    def _is_too_close_to_borders(self):
+        """Verificar si el robot está demasiado cerca de los bordes"""
+        margin = 80  # Margen de seguridad de los bordes
+        
+        return (
+            self.x < config.FRAME_START[0] + margin or
+            self.x > config.FRAME_END[0] - margin or
+            self.y < config.FRAME_START[1] + margin or
+            self.y > config.FRAME_END[1] - margin
+        )
+    
+    def _try_move_towards_center(self):
+        """Intentar moverse hacia el centro del mapa"""
+        center_x = (config.FRAME_START[0] + config.FRAME_END[0]) / 2
+        center_y = (config.FRAME_START[1] + config.FRAME_END[1]) / 2
+        
+        # Calcular dirección hacia el centro
+        dx = center_x - self.x
+        dy = center_y - self.y
+        
+        # Determinar dirección principal (4 direcciones)
+        if abs(dx) > abs(dy):
+            # Movimiento horizontal prioritario
+            if dx > 0:
+                target_direction = 0  # derecha
+            else:
+                target_direction = 2  # izquierda
+        else:
+            # Movimiento vertical prioritario
+            if dy > 0:
+                target_direction = 1  # abajo
+            else:
+                target_direction = 3  # arriba
+        
+        # Intentar mover en esa dirección
+        old_direction = self.current_direction
+        self.current_direction = target_direction
+        
+        if self._try_move():
+            return True
+        else:
+            # Si no puede moverse hacia el centro, restaurar dirección anterior
+            self.current_direction = old_direction
+            return False
+    
+    def _is_doing_horizontal_pattern(self):
+        """Detectar si está haciendo patrón horizontal repetitivo"""
+        if len(self.path_history) < 6:
+            return False
+        
+        # Verificar los últimos 6 movimientos
+        recent_positions = self.path_history[-6:]
+        
+        horizontal_moves = 0
+        total_moves = len(recent_positions) - 1
+        
+        for i in range(1, len(recent_positions)):
+            prev_pos = recent_positions[i-1]
+            curr_pos = recent_positions[i]
+            
+            dx = abs(curr_pos['x'] - prev_pos['x'])
+            dy = abs(curr_pos['y'] - prev_pos['y'])
+            
+            # Contar como movimiento horizontal si dx > dy
+            if dx > dy:
+                horizontal_moves += 1
+        
+        # Si más del 80% son movimientos horizontales
+        return horizontal_moves > total_moves * 0.8
+    
+    def _is_target_on_border(self, target):
+        """Verificar si un objetivo está muy cerca de los bordes"""
+        border_margin = 60
+        
+        return (
+            target['x'] < config.FRAME_START[0] + border_margin or
+            target['x'] > config.FRAME_END[0] - border_margin or
+            target['y'] < config.FRAME_START[1] + border_margin or
+            target['y'] > config.FRAME_END[1] - border_margin
+        )
+    
+    def _find_central_alternative_target(self, environment):
+        """Buscar un objetivo alternativo más central"""
+        center_x = (config.FRAME_START[0] + config.FRAME_END[0]) / 2
+        center_y = (config.FRAME_START[1] + config.FRAME_END[1]) / 2
+        
+        # Buscar objetos en el área central
+        best_target = None
+        best_score = float('inf')
+        
+        for obj in environment.objects:
+            # Verificar si el objeto está en el rango de visión
+            distance = math.sqrt((obj.x - self.x)**2 + (obj.y - self.y)**2)
+            if distance > config.VISION_RANGE:
+                continue
+            
+            # Calcular puntuación (menor es mejor)
+            center_distance = math.sqrt((obj.x - center_x)**2 + (obj.y - center_y)**2)
+            border_penalty = 0
+            
+            # Penalizar objetos cerca de bordes
+            if self._is_position_near_border(obj.x, obj.y):
+                border_penalty = 100
+            
+            score = distance + center_distance + border_penalty
+            
+            if score < best_score:
+                best_score = score
+                best_target = {
+                    'x': obj.x,
+                    'y': obj.y,
+                    'radio': obj.radio
+                }
+        
+        return best_target
+    
+    def _is_position_near_border(self, x, y):
+        """Verificar si una posición está cerca de los bordes"""
+        border_margin = 80
+        
+        return (
+            x < config.FRAME_START[0] + border_margin or
+            x > config.FRAME_END[0] - border_margin or
+            y < config.FRAME_START[1] + border_margin or
+            y > config.FRAME_END[1] - border_margin
+        )
+    
     def _try_random_movement(self):
-        """Intentar movimiento aleatorio con anti-rebote"""
+        """Intentar movimiento aleatorio con anti-rebote y evitación de bordes"""
+        # ESTRATEGIA ANTI-BORDEADO: Si estamos cerca de bordes, priorizar moverse hacia el centro
+        if self._is_too_close_to_borders():
+            if self._try_move_towards_center():
+                self._consume_battery(config.ROBOT_BATTERY_DRAIN)
+                self.stuck_counter = 0
+                self.is_charging = False
+                return
+        
+        # Movimiento aleatorio normal
         if not self._try_move():
             self.stuck_counter += 1
             # Si está atrapado, usar lógica anti-rebote
             if self.stuck_counter >= 3:
                 self._apply_anti_bounce_logic()
             else:
-                self._choose_smart_direction()
+                self._choose_smart_direction_avoiding_borders()
         else:
             self.stuck_counter = 0
             self._consume_battery(config.ROBOT_BATTERY_DRAIN)
             self.is_charging = False
-            
-            # COMENTADO: Variación de movimiento deshabilitada
-            # if random.random() < 0.1:  # 10% de probabilidad
-            #     self._add_movement_variation()
     
-    def _choose_smart_direction(self):
-        """Elegir una nueva dirección evitando patrones de rebote"""
+    def _choose_smart_direction_avoiding_borders(self):
+        """Elegir una nueva dirección evitando patrones de rebote y bordes"""
         self._update_direction_history()
         
         # Detectar y romper patrones de rebote
         if self._detect_and_break_patterns():
             return
         
-        # Seleccionar dirección disponible
-        available_directions = self._get_available_directions()
-        self.current_direction = random.choice(available_directions) if available_directions else random.randint(0, 3)
+        # Seleccionar dirección disponible priorizando alejarse de bordes
+        available_directions = self._get_available_directions_avoiding_borders()
+        if available_directions:
+            self.current_direction = random.choice(available_directions)
+        else:
+            # Si no hay direcciones que eviten bordes, usar cualquier dirección disponible
+            fallback_directions = self._get_available_directions()
+            self.current_direction = random.choice(fallback_directions) if fallback_directions else random.randint(0, 3)
+    
+    def _get_available_directions_avoiding_borders(self):
+        """Obtener direcciones disponibles que eviten los bordes"""
+        available = []
+        border_margin = 80
+        
+        for direction in range(4):
+            # Calcular nueva posición
+            dx, dy = self.directions[direction]
+            new_x = self.x + dx * self.speed
+            new_y = self.y + dy * self.speed
+            
+            # Verificar si la nueva posición es válida y no muy cerca de bordes
+            if (self.frame_left <= new_x <= self.frame_right - self.width and
+                self.frame_top <= new_y <= self.frame_bottom - self.height):
+                
+                # Verificar que no esté demasiado cerca de bordes
+                if (new_x > config.FRAME_START[0] + border_margin and
+                    new_x < config.FRAME_END[0] - border_margin and
+                    new_y > config.FRAME_START[1] + border_margin and
+                    new_y < config.FRAME_END[1] - border_margin):
+                    
+                    available.append(direction)
+        
+        return available
     
     def _update_direction_history(self):
         """Actualizar historial de direcciones"""
@@ -848,8 +1183,8 @@ class Bot:
         self.future_states = []
         self.decision_history = []
         
-        # Reiniciar rastreo de camino
-        self.path_history = []
+        # Reiniciar rastreo de camino (MANTENER historial completo)
+        # NO borrar path_history - mantener línea de recorrido visible
         self.visited_positions = {}
         self.visited_grid = {}
         self.last_position = (self.x, self.y)
@@ -951,13 +1286,7 @@ class Bot:
             pg.draw.rect(display, (255, 165, 0), (progress_x, progress_y, progress_fill_width, progress_height))
     
     def _draw_target_indicators(self, display):
-        """Dibujar líneas hacia objetivos"""
-        # Objetivo del algoritmo de búsqueda
-        if self.search_mode and self.search_algorithm.current_target:
-            target = self.search_algorithm.current_target
-            pg.draw.line(display, (255, 255, 0), (self.x, self.y), (target['x'], target['y']), 2)
-            pg.draw.circle(display, (255, 255, 0), (target['x'], target['y']), target['radio'] + 5, 2)
-        
+        """Dibujar líneas hacia objetivos"""        
         # Objeto interrumpido
         if self.interrupted_collection:
             interrupted_obj = self.interrupted_collection['goal']

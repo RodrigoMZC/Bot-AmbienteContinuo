@@ -42,27 +42,28 @@ COLLECTION_DISTANCE = 20               # Distancia mínima para empezar recolecc
 # ALGORITMOS DE BÚSQUEDA Y A*
 # ===============================
 SEARCH_MODE = True                      # Activar modo búsqueda inteligente
-VISION_RANGE = 180                      # Rango de visión balanceado con objetos fugitivos
-TARGET_REACHED_DISTANCE = 20           # Distancia para considerar objetivo alcanzado
+VISION_RANGE = 150                      # Reducido para mejor rendimiento
+TARGET_REACHED_DISTANCE = 25           # Incrementado para evitar micro-ajustes
 
-# Configuración A*
-ASAR_HEURISTIC_WEIGHT = 1.2             # Peso de la heurística en A*
-ASAR_MAX_ITERATIONS = 1000              # Máximo número de iteraciones
-ASAR_GRID_SIZE = 20                     # Tamaño de la cuadrícula para A*
+# Configuración A* optimizada para rendimiento
+ASAR_HEURISTIC_WEIGHT = 1.3             # Balanceado para eficiencia
+ASAR_MAX_ITERATIONS = 800               # Reducido para mejor rendimiento
+ASAR_GRID_SIZE = 25                     # Incrementado para menos nodos
 ASAR_CONSIDER_BATTERY = True            # Considerar batería en el costo
-ASAR_FUTURE_STEPS = 3                   # Pasos futuros a considerar (T+1, T+2, T+3)
+ASAR_FUTURE_STEPS = 2                   # Reducido para mejor rendimiento
 
 # ===============================
 # SISTEMA DE RASTREO DE CAMINO
 # ===============================
 PATH_TRACKING_ENABLED = True            # Activar rastreo del camino
 PATH_AVOIDANCE_ENABLED = True           # Activar evitación de lugares visitados
-VISITED_PENALTY_FACTOR = 15.0           # Factor de penalización por áreas visitadas
-VISITED_DECAY_TIME = 120.0              # Tiempo para que decaiga la penalización
-VISITED_GRID_SIZE = 20                  # Cuadrícula para rastrear áreas visitadas
-MAX_PATH_POINTS = 10000                 # Máximo número de puntos en el camino
-BORDER_PENALTY_FACTOR = 8.0             # Penalización por bordes
-EXPLORATION_BONUS = 2.0                 # Bonificación por explorar áreas nuevas
+VISITED_PENALTY_FACTOR = 12.0           # Reducido para mejor rendimiento
+VISITED_DECAY_TIME = 100.0              # Reducido para mejor rendimiento
+VISITED_GRID_SIZE = 30                  # Incrementado para menos cálculos
+MAX_PATH_POINTS = 8000                  # Reducido para mejor rendimiento
+BORDER_PENALTY_FACTOR = 15.0            # Reducido pero aún efectivo
+EXPLORATION_BONUS = 3.0                 # Balanceado
+CENTER_ATTRACTION_FACTOR = 2.0          # Reducido para mejor balance
 
 # Visualización del camino
 PATH_LINE_COLOR = (0, 150, 255)         # Azul brillante para línea de camino

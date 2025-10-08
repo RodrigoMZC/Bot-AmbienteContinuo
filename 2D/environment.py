@@ -1,8 +1,3 @@
-"""
-Ambiente del Simulador - Manejo del entorno visual y estación de carga
-ACTUALIZADO: Los objetivos ahora son todos fugitivos (manejados en escaping_objects.py)
-"""
-
 import pygame as pg
 import config
 
@@ -15,11 +10,6 @@ class Environment:
         
         # Los objetos son manejados por EscapingObjectManager
         self.goals = []  # Lista dinámica - se llena desde main.py con objetos fugitivos
-
-    # MÉTODO NO UTILIZADO - Los objetivos son manejados por escaping_objects.py
-    # def generate_goals(self):
-    #     """DESHABILITADO - Objetos estáticos reemplazados por sistema fugitivo"""
-    #     pass
 
     def draw(self, display):
         """Dibujar el ambiente (frame y estación de carga)"""
