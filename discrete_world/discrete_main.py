@@ -1,7 +1,9 @@
 """
 =================================================================
 SIMULADOR PRINCIPAL - MUNDO DISCRETO
-Punto de entrada principal del simulador con agente inteligente
+Simulador de agente inteligente con ejecución automática
+- Se ejecuta automáticamente al iniciar
+- Controles: R para reiniciar, cerrar ventana para salir
 =================================================================
 """
 
@@ -33,6 +35,7 @@ class DiscreteSimulator:
         
         self.running = True
         self.status = "INICIADO"
+        self.auto_mode = True  # Siempre en modo automático
     
     def calculate_optimal_path(self):
         """Calcular el camino más corto desde el agente hasta el objetivo"""
@@ -137,22 +140,12 @@ class DiscreteSimulator:
                 pg.draw.lines(self.screen, (255, 215, 0), False, path_points, 4)  # Línea dorada gruesa
     
     def handle_events(self):
-        """Manejar eventos"""
+        """Manejar eventos - Solo permite cerrar y reiniciar con R"""
         for event in pg.event.get():
             if event.type == pg.QUIT:
                 self.running = False
-            elif event.type == pg.MOUSEBUTTONDOWN:
-                clicked_button = self.ui.handle_click(event.pos)
-                if clicked_button == 'reset':
-                    self.reset_simulation()
-                elif clicked_button == 'step':
-                    self.status = self.agent.move_step()
-                elif clicked_button == 'auto':
-                    pass  # Ya manejado en UI
             elif event.type == pg.KEYDOWN:
-                if event.key == pg.K_SPACE:
-                    self.status = self.agent.move_step()
-                elif event.key == pg.K_r:
+                if event.key == pg.K_r:
                     self.reset_simulation()
     
     def reset_simulation(self):
@@ -160,11 +153,10 @@ class DiscreteSimulator:
         self.world.reset_world()
         self.agent.reset(self.world)
         self.status = "REINICIADO"
-        self.ui.auto_mode = False
     
     def update(self):
         """Actualizar simulación"""
-        if self.ui.auto_mode and self.status != "OBJETIVO_ALCANZADO":
+        if self.auto_mode and self.status != "OBJETIVO_ALCANZADO":
             self.status = self.agent.move_step()
     
     def run(self):
