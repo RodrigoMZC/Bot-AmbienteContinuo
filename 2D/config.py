@@ -85,6 +85,15 @@ NUM_GOALS = 10                         # Número total de objetos fugitivos
 GOAL_RADIUS = 10                       # Radio de los objetos
 
 # ===============================
+# OBSTÁCULOS ALEATORIOS
+# ===============================
+NUM_OBSTACLES = 8                      # Número de obstáculos
+OBSTACLE_MIN_SIZE = 30                 # Tamaño mínimo de obstáculo
+OBSTACLE_MAX_SIZE = 80                 # Tamaño máximo de obstáculo
+OBSTACLE_COLOR = (80, 60, 40)          # Color marrón oscuro
+OBSTACLE_BORDER_COLOR = (40, 30, 20)   # Color del borde
+
+# ===============================
 # INTERFAZ DE USUARIO
 # ===============================
 # Botones de control

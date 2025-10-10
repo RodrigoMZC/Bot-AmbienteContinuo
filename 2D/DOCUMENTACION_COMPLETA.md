@@ -21,7 +21,7 @@
 ## 🤖 **ROBOT AUTÓNOMO (bot.py)**
 
 ### **Características Principales**
-- **Inteligencia Artificial:** Planificación T+1, T+2, T+3 con predicción de estados futuros
+- **Inteligencia Artificial:** Planificación T+1 con predicción de estados futuros
 - **Algoritmo de Búsqueda:** A* con heurística mejorada y evitación de caminos
 - **Sistema de Batería:** Gestión automática con recarga inteligente
 - **Anti-Rebote:** Sistema sofisticado para evitar movimientos repetitivos
@@ -772,9 +772,3 @@ LOGGER.error(f"Critical error: {exception}")
 - **Grid-Based Pathfinding:** Cui, X. & Shi, H. "A*-based Pathfinding in Modern Computer Games"
 - **Hierarchical Planning:** Botea, A. et al. "Near Optimal Hierarchical Path-Finding"
 - **Memory Management:** Knuth, D. E. "The Art of Computer Programming, Volume 1"
-
----
-
-*Documentación generada automáticamente el 30 de septiembre de 2025*  
-*Proyecto: Simulador de Robot Autónomo con IA - Análisis Completo*  
-*Versión: 1.0 - Documentación Técnica Exhaustiva*

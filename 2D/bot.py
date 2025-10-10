@@ -41,7 +41,12 @@ class Bot:
         # Sistema anti-rebote
         self.direction_history = []  # Historial de direcciones recientes
         self.stuck_counter = 0       # Contador de veces que no puede moverse
-        # self.movement_variation = 0  # Variable no utilizada - deshabilitada
+        
+        # Sistema de evitación de obstáculos
+        self.obstacle_avoidance_mode = False
+        self.obstacle_direction = None
+        self.avoidance_steps = 0
+        self.max_avoidance_steps = 10
     
     def _setup_appearance(self):
         """Configurar la apariencia visual del robot"""
@@ -385,7 +390,8 @@ class Bot:
     
     def update(self, environment, escaping_objects=None):
         """Actualizar el estado del robot"""
-        # Guardar referencia a objetos fugitivos
+        # Guardar referencia al environment y objetos fugitivos
+        self.current_environment = environment
         self.escaping_objects = escaping_objects
         
         # Actualizar rastreo de camino
@@ -439,10 +445,22 @@ class Bot:
         elif self.battery >= config.ROBOT_BATTERY_MAX * 0.9:
             self.needs_charging = False
         
-        # Si necesita cargar, ir a la estación
+        # Si necesita cargar, ir a la estación con prioridad alta
         if self.needs_charging:
-            self._move_to_charging_station()
+            success = self._move_to_charging_station()
             self._consume_battery(config.ROBOT_BATTERY_DRAIN)
+            
+            # Si no pudo moverse hacia la estación, incrementar contador de intentos fallidos
+            if not success:
+                self.charging_blocked_counter = getattr(self, 'charging_blocked_counter', 0) + 1
+                
+                # Si está bloqueado por mucho tiempo, usar navegación de emergencia
+                if self.charging_blocked_counter > 5:
+                    self._emergency_charging_navigation()
+                    self.charging_blocked_counter = 0
+            else:
+                self.charging_blocked_counter = 0
+            
             return True
             
         return False
@@ -605,12 +623,23 @@ class Bot:
         self.collecting_goal = None
     
     def _try_intelligent_movement(self, environment):
-        """MOVIMIENTO INTELIGENTE CON DETECCIÓN DE BLOQUEOS"""
+        """MOVIMIENTO INTELIGENTE CON DETECCIÓN DE BLOQUEOS Y EVITACIÓN DE OBSTÁCULOS"""
         # ESTRATEGIA ANTI-BORDEADO: Si está muy cerca de bordes, ir al centro
         if self._is_too_close_to_borders():
             if self._try_move_towards_center():
                 self._consume_battery(config.ROBOT_BATTERY_DRAIN)
                 return True
+        
+        # Verificar si está en modo de evitación de obstáculos
+        if self._is_in_obstacle_avoidance_mode():
+            if self._update_obstacle_avoidance():
+                # Continuar con movimiento de rodeo
+                if self._try_move():
+                    self._consume_battery(config.ROBOT_BATTERY_DRAIN)
+                    return True
+                else:
+                    # Si no puede continuar el rodeo, salir del modo
+                    self._exit_obstacle_avoidance_mode()
         
         # Obtener objetivo usando búsqueda simplificada
         target = self.search_algorithm.get_next_target(
@@ -639,22 +668,89 @@ class Bot:
         return self._try_simple_center_movement()
     
     def _try_alternative_directions(self, blocked_direction):
-        """Intentar direcciones alternativas cuando la dirección principal está bloqueada"""
-        # Probar las otras 3 direcciones en orden de preferencia
-        alternative_directions = []
+        """Intentar direcciones alternativas con estrategia de rodeo de obstáculos"""
+        # NUEVA ESTRATEGIA: Navegación con rodeo (wall-following)
         
-        for direction in range(4):
-            if direction != blocked_direction:
-                alternative_directions.append(direction)
+        # Primero intentar direcciones perpendiculares (rodear el obstáculo)
+        perpendicular_directions = [
+            (blocked_direction + 1) % 4,  # 90 grados sentido horario
+            (blocked_direction + 3) % 4   # 90 grados sentido antihorario
+        ]
         
-        # Probar cada dirección alternativa
-        for direction in alternative_directions:
+        # Probar direcciones perpendiculares primero
+        for direction in perpendicular_directions:
             self.current_direction = direction
+            if self._can_move_in_direction(direction):
+                if self._try_move():
+                    self._consume_battery(config.ROBOT_BATTERY_DRAIN)
+                    # Iniciar modo "rodeo" para bordear el obstáculo
+                    self._start_obstacle_avoidance_mode(blocked_direction)
+                    return True
+        
+        # Si las perpendiculares no funcionan, intentar retroceder
+        backward_direction = (blocked_direction + 2) % 4
+        self.current_direction = backward_direction
+        if self._can_move_in_direction(backward_direction):
             if self._try_move():
                 self._consume_battery(config.ROBOT_BATTERY_DRAIN)
                 return True
         
-        return False  # No pudo moverse en ninguna dirección
+        # Como último recurso, usar la lógica de escape de emergencia
+        self._emergency_escape_sequence()
+        return self._try_move()
+
+    def _start_obstacle_avoidance_mode(self, blocked_direction):
+        """Iniciar modo de evitación de obstáculos"""
+        # Guardar información del obstáculo encontrado
+        self.obstacle_avoidance_mode = True
+        self.obstacle_direction = blocked_direction
+        self.avoidance_steps = 0
+        self.max_avoidance_steps = 10  # Máximo 10 pasos de rodeo
+
+    def _is_in_obstacle_avoidance_mode(self):
+        """Verificar si está en modo de evitación de obstáculos"""
+        return getattr(self, 'obstacle_avoidance_mode', False)
+
+    def _update_obstacle_avoidance(self):
+        """Actualizar el modo de evitación de obstáculos"""
+        if not self._is_in_obstacle_avoidance_mode():
+            return False
+        
+        self.avoidance_steps += 1
+        
+        # Si ha dado muchos pasos de rodeo, salir del modo
+        if self.avoidance_steps >= self.max_avoidance_steps:
+            self._exit_obstacle_avoidance_mode()
+            return False
+        
+        # Si tiene un objetivo específico (como estación de carga), verificar si puede ir directo
+        if hasattr(self, 'avoidance_target_x') and hasattr(self, 'avoidance_target_y'):
+            direct_direction = self._get_direction_to_position(
+                self.avoidance_target_x, self.avoidance_target_y
+            )
+            if direct_direction is not None and self._can_move_in_direction(direct_direction):
+                # Puede ir directo al objetivo, salir del modo de rodeo
+                self.current_direction = direct_direction
+                self._exit_obstacle_avoidance_mode()
+                return False
+        
+        # Intentar volver a la dirección original si ya no está bloqueada
+        elif self._can_move_in_direction(self.obstacle_direction):
+            self._exit_obstacle_avoidance_mode()
+            return False
+        
+        return True
+
+    def _exit_obstacle_avoidance_mode(self):
+        """Salir del modo de evitación de obstáculos"""
+        self.obstacle_avoidance_mode = False
+        self.obstacle_direction = None
+        self.avoidance_steps = 0
+        # Limpiar objetivo específico si existe
+        if hasattr(self, 'avoidance_target_x'):
+            delattr(self, 'avoidance_target_x')
+        if hasattr(self, 'avoidance_target_y'):
+            delattr(self, 'avoidance_target_y')
     
     def _try_simple_center_movement(self):
         """Movimiento simple y directo hacia el centro - SIN patrones erráticos"""
@@ -936,11 +1032,8 @@ class Bot:
         # Movimiento aleatorio normal
         if not self._try_move():
             self.stuck_counter += 1
-            # Si está atrapado, usar lógica anti-rebote
-            if self.stuck_counter >= 3:
-                self._apply_anti_bounce_logic()
-            else:
-                self._choose_smart_direction_avoiding_borders()
+            # RESPUESTA INMEDIATA: Si no puede moverse, aplicar lógica anti-rebote inmediatamente
+            self._apply_anti_bounce_logic()
         else:
             self.stuck_counter = 0
             self._consume_battery(config.ROBOT_BATTERY_DRAIN)
@@ -1039,66 +1132,290 @@ class Bot:
             self.current_direction = random.randint(0, 3)
     
     def _apply_anti_bounce_logic(self):
-        """Aplicar lógica especial cuando está muy atrapado"""
-        # Calcular centro del área
+        """Aplicar lógica avanzada anti-rebote cuando el robot está atascado"""
+        # NUEVA: Verificar primero si está tocando un obstáculo
+        if self._is_touching_obstacle():
+            self._escape_from_contact_with_obstacle()
+            self.stuck_counter = 0
+            self.direction_history = []
+            return
+        
+        # Detectar si está completamente rodeado por obstáculos
+        blocked_directions = []
+        for i in range(4):
+            if not self._can_move_in_direction(i):
+                blocked_directions.append(i)
+        
+        # Si tiene 3 o 4 direcciones bloqueadas, usar estrategia de escape agresiva
+        if len(blocked_directions) >= 3:
+            self._emergency_escape_sequence()
+            return
+        
+        # Detectar patrones de rebote específicos
+        if len(self.direction_history) >= 4:
+            recent = self.direction_history[-4:]
+            
+            # Patrón de rebote 2-direcciones (ida y vuelta)
+            if len(set(recent)) == 2 and recent[0] == recent[2] and recent[1] == recent[3]:
+                self._break_two_direction_bounce()
+                return
+            
+            # Patrón circular (4 direcciones rotando)
+            if recent == [0, 1, 2, 3] or recent == [3, 2, 1, 0]:
+                self._break_circular_pattern()
+                return
+        
+        # Lógica estándar mejorada: elegir dirección que más se aleje de la posición actual
+        self._choose_escape_direction()
+        
+        # Resetear contadores después de aplicar lógica
+        self.stuck_counter = 0
+        self.direction_history = []
+
+    def _emergency_escape_sequence(self):
+        """Secuencia de escape de emergencia cuando está completamente bloqueado"""
+        # Verificar si está tocando un obstáculo (situación crítica)
+        if self._is_touching_obstacle():
+            self._escape_from_contact_with_obstacle()
+            return
+        
+        # Estrategia 1: Intentar mover hacia el centro del área con más agresividad
         center_x = (self.frame_left + self.frame_right) / 2
         center_y = (self.frame_top + self.frame_bottom) / 2
         
-        # Calcular dirección hacia el centro
         dx = center_x - self.x
         dy = center_y - self.y
         
-        # Elegir dirección que más se acerque al centro
+        # Elegir dirección hacia el centro
         if abs(dx) > abs(dy):
             target_direction = 0 if dx > 0 else 2  # Derecha o Izquierda
         else:
             target_direction = 1 if dy > 0 else 3  # Abajo o Arriba
         
-        # Verificar si esa dirección es válida
-        old_direction = self.current_direction
-        self.current_direction = target_direction
+        # Verificar si puede moverse hacia el centro
+        if self._can_move_in_direction(target_direction):
+            self.current_direction = target_direction
+            return
         
-        if not self._can_move_in_direction(target_direction):
-            # Si no puede ir hacia el centro, probar direcciones perpendiculares
-            perpendicular_dirs = [(target_direction + 1) % 4, (target_direction + 3) % 4]
-            for direction in perpendicular_dirs:
+        # Estrategia 2: Buscar la dirección con más espacio libre
+        best_direction = self._find_most_open_direction()
+        if best_direction is not None:
+            self.current_direction = best_direction
+            return
+        
+        # Estrategia 3: Movimiento forzado más suave (sin teleportación)
+        self.current_direction = random.randint(0, 3)
+
+    def _is_touching_obstacle(self):
+        """Verificar si el robot está tocando o muy cerca de un obstáculo"""
+        if not hasattr(self, 'current_environment') or not self.current_environment:
+            return False
+        
+        # Verificar en un radio muy pequeño alrededor del robot
+        touch_radius = max(self.width, self.height) + 5  # Radio un poco mayor que el robot
+        return self.current_environment.check_collision_with_obstacles(self.x, self.y, touch_radius)
+
+    def _escape_from_contact_with_obstacle(self):
+        """Escape específico cuando está tocando un obstáculo"""
+        # Probar todas las direcciones con movimiento mínimo para encontrar una salida
+        escape_distance = 3  # Movimiento muy pequeño para salir del contacto
+        
+        for direction in range(4):
+            dx, dy = self.directions[direction]
+            test_x = self.x + dx * escape_distance
+            test_y = self.y + dy * escape_distance
+            
+            # Verificar si esta posición está libre Y dentro de los límites
+            if (self._is_within_bounds(test_x, test_y) and 
+                not self.current_environment.check_collision_with_obstacles(test_x, test_y, max(self.width, self.height))):
+                
+                # Encontró una dirección de escape, mover gradualmente
+                self.current_direction = direction
+                self.x = test_x
+                self.y = test_y
+                return
+        
+        # Si no puede escapar con movimiento mínimo, usar movimiento forzado más agresivo
+        self._force_separation_from_obstacle()
+
+    def _is_within_bounds(self, x, y):
+        """Verificar si una posición está dentro de los límites del área de juego"""
+        return (x - self.width//2 > self.frame_left and 
+                x + self.width//2 < self.frame_right and
+                y - self.height//2 > self.frame_top and 
+                y + self.height//2 < self.frame_bottom)
+
+    def _force_separation_from_obstacle(self):
+        """Forzar separación del obstáculo con movimiento más agresivo"""
+        # Calcular centro del área libre
+        center_x = (self.frame_left + self.frame_right) / 2
+        center_y = (self.frame_top + self.frame_bottom) / 2
+        
+        # Mover hacia el centro con pasos más grandes
+        dx = center_x - self.x
+        dy = center_y - self.y
+        
+        # Normalizar y aplicar movimiento forzado
+        distance = math.sqrt(dx*dx + dy*dy)
+        if distance > 0:
+            move_distance = 10  # Movimiento más agresivo
+            self.x += (dx / distance) * move_distance
+            self.y += (dy / distance) * move_distance
+            
+            # Asegurar que permanece dentro de los límites
+            self.x = max(self.frame_left + self.width//2, 
+                        min(self.frame_right - self.width//2, self.x))
+            self.y = max(self.frame_top + self.height//2, 
+                        min(self.frame_bottom - self.height//2, self.y))
+
+    def _find_most_open_direction(self):
+        """Encontrar la dirección con más espacio libre disponible"""
+        best_direction = None
+        max_free_space = 0
+        
+        for direction in range(4):
+            free_space = self._calculate_free_space_in_direction(direction)
+            if free_space > max_free_space:
+                max_free_space = free_space
+                best_direction = direction
+        
+        return best_direction if max_free_space > 0 else None
+
+    def _calculate_free_space_in_direction(self, direction):
+        """Calcular cuánto espacio libre hay en una dirección específica"""
+        dx, dy = self.directions[direction]
+        current_x, current_y = self.x, self.y
+        steps = 0
+        max_steps = 10  # Mirar hasta 10 pasos adelante
+        
+        for step in range(1, max_steps + 1):
+            test_x = current_x + dx * self.speed * step
+            test_y = current_y + dy * self.speed * step
+            
+            # Verificar si esta posición está libre
+            if not self._is_position_valid(test_x, test_y):
+                break
+            
+            steps = step
+        
+        return steps
+
+    def _break_two_direction_bounce(self):
+        """Romper patrón de rebote entre dos direcciones"""
+        # Obtener las dos direcciones que están causando el rebote
+        recent = self.direction_history[-4:]
+        used_directions = set(recent)
+        
+        # Elegir una dirección perpendicular
+        available_perpendicular = [d for d in range(4) if d not in used_directions]
+        
+        if available_perpendicular:
+            # Priorizar direcciones que puedan moverse
+            valid_perpendicular = [d for d in available_perpendicular if self._can_move_in_direction(d)]
+            if valid_perpendicular:
+                self.current_direction = random.choice(valid_perpendicular)
+            else:
+                self.current_direction = random.choice(available_perpendicular)
+        else:
+            # Si no hay direcciones perpendiculares, usar escape de emergencia
+            self._emergency_escape_sequence()
+
+    def _break_circular_pattern(self):
+        """Romper patrón circular (rotación en 4 direcciones)"""
+        # En un patrón circular, invertir la dirección
+        self.current_direction = (self.current_direction + 2) % 4
+        
+        # Si la dirección opuesta no está disponible, buscar otra
+        if not self._can_move_in_direction(self.current_direction):
+            # Probar direcciones laterales
+            side_directions = [(self.current_direction + 1) % 4, (self.current_direction + 3) % 4]
+            for direction in side_directions:
                 if self._can_move_in_direction(direction):
                     self.current_direction = direction
-                    break
-            else:
-                # Como último recurso, dirección aleatoria
-                self.current_direction = random.randint(0, 3)
+                    return
+            
+            # Si nada funciona, usar escape de emergencia
+            self._emergency_escape_sequence()
+
+    def _choose_escape_direction(self):
+        """Elegir dirección de escape que maximice la distancia de obstáculos"""
+        # Calcular el centro del área libre
+        center_x = (self.frame_left + self.frame_right) / 2
+        center_y = (self.frame_top + self.frame_bottom) / 2
         
-        # Resetear contadores
-        self.stuck_counter = 0
-        self.direction_history = []
+        # Priorizar direcciones hacia áreas más abiertas
+        direction_scores = []
+        
+        for direction in range(4):
+            if self._can_move_in_direction(direction):
+                dx, dy = self.directions[direction]
+                
+                # Calcular posición después del movimiento
+                future_x = self.x + dx * self.speed * 3  # Mirar 3 pasos adelante
+                future_y = self.y + dy * self.speed * 3
+                
+                # Puntuación basada en qué tan cerca está del centro
+                distance_to_center = math.sqrt((future_x - center_x)**2 + (future_y - center_y)**2)
+                
+                # Puntuación basada en qué tan lejos está de los bordes
+                distance_to_border = min(
+                    future_x - self.frame_left,
+                    self.frame_right - future_x,
+                    future_y - self.frame_top,
+                    self.frame_bottom - future_y
+                )
+                
+                # Combinar puntuaciones (menor distancia al centro + mayor distancia al borde = mejor)
+                score = distance_to_border - (distance_to_center * 0.3)
+                direction_scores.append((direction, score))
+        
+        if direction_scores:
+            # Elegir la dirección con mejor puntuación
+            direction_scores.sort(key=lambda x: x[1], reverse=True)
+            self.current_direction = direction_scores[0][0]
+        else:
+            # Si no hay direcciones válidas, usar escape de emergencia
+            self._emergency_escape_sequence()
     
-    def _can_move_in_direction(self, direction):
+    def _can_move_in_direction(self, direction, environment=None):
         """Verificar si puede moverse en una dirección específica"""
+        env = environment or getattr(self, 'current_environment', None)
         dx, dy = self.directions[direction]
         new_x = self.x + dx * self.speed
         new_y = self.y + dy * self.speed
-        return self._is_position_valid(new_x, new_y)
+        return self._is_position_valid(new_x, new_y, env)
     
-    def _try_move(self):
+    def _try_move(self, environment=None):
         """Intentar mover en la dirección actual"""
+        env = environment or getattr(self, 'current_environment', None)
         dx, dy = self.directions[self.current_direction]
         new_x = self.x + dx * self.speed
         new_y = self.y + dy * self.speed
         
-        if self._is_position_valid(new_x, new_y):
+        if self._is_position_valid(new_x, new_y, env):
             self.x = new_x
             self.y = new_y
             return True
         
         return False
     
-    def _is_position_valid(self, x, y):
-        """Verificar si una posición está dentro de los límites"""
-        return (x - self.width//2 > self.frame_left and 
-                x + self.width//2 < self.frame_right and
-                y - self.height//2 > self.frame_top and 
-                y + self.height//2 < self.frame_bottom)
+    def _is_position_valid(self, x, y, environment=None):
+        """Verificar si una posición está dentro de los límites y no colisiona con obstáculos"""
+        # Verificar límites del área de juego
+        within_bounds = (x - self.width//2 > self.frame_left and 
+                        x + self.width//2 < self.frame_right and
+                        y - self.height//2 > self.frame_top and 
+                        y + self.height//2 < self.frame_bottom)
+        
+        if not within_bounds:
+            return False
+        
+        # Verificar colisiones con obstáculos si se proporciona el entorno
+        if environment and hasattr(environment, 'check_collision_with_obstacles'):
+            if environment.check_collision_with_obstacles(x, y, max(self.width, self.height)):
+                return False
+        
+        return True
     
     def _check_collection_start(self, environment):
         """Verificar si puede empezar a recoger un objeto"""
@@ -1124,12 +1441,93 @@ class Bot:
         self.search_algorithm.clear_target()
     
     def _move_to_position(self, target_x, target_y):
-        """Mover hacia una posición específica"""
+        """Mover hacia una posición específica con evitación de obstáculos"""
         target_direction = self._get_direction_to_position(target_x, target_y)
         
         if target_direction is not None:
             self.current_direction = target_direction
-            self._try_move()
+            
+            # Intentar moverse directamente
+            if self._try_move():
+                return True
+            else:
+                # Si no puede moverse directamente, usar estrategias de evitación
+                return self._navigate_around_obstacles_to_target(target_x, target_y, target_direction)
+        
+        return False
+
+    def _navigate_around_obstacles_to_target(self, target_x, target_y, blocked_direction):
+        """Navegar alrededor de obstáculos hacia un objetivo específico"""
+        # Verificar si ya está en modo de evitación de obstáculos
+        if self._is_in_obstacle_avoidance_mode():
+            if self._update_obstacle_avoidance():
+                # Continuar con movimiento de rodeo hacia el objetivo
+                if self._try_move():
+                    return True
+                else:
+                    # Si no puede continuar el rodeo, recalcular
+                    self._exit_obstacle_avoidance_mode()
+        
+        # Estrategia 1: Probar direcciones perpendiculares (rodeo)
+        perpendicular_directions = [
+            (blocked_direction + 1) % 4,  # 90 grados sentido horario
+            (blocked_direction + 3) % 4   # 90 grados sentido antihorario
+        ]
+        
+        # Evaluar cuál dirección perpendicular es mejor para llegar al objetivo
+        best_direction = self._choose_best_perpendicular_direction(
+            target_x, target_y, perpendicular_directions
+        )
+        
+        if best_direction is not None:
+            self.current_direction = best_direction
+            if self._try_move():
+                # Iniciar modo de rodeo hacia el objetivo específico
+                self._start_targeted_obstacle_avoidance(blocked_direction, target_x, target_y)
+                return True
+        
+        # Estrategia 2: Si las perpendiculares no funcionan, retroceder temporalmente
+        backward_direction = (blocked_direction + 2) % 4
+        if self._can_move_in_direction(backward_direction):
+            self.current_direction = backward_direction
+            if self._try_move():
+                return True
+        
+        # Estrategia 3: Usar escape de emergencia
+        self._emergency_escape_sequence()
+        return self._try_move()
+
+    def _choose_best_perpendicular_direction(self, target_x, target_y, perpendicular_directions):
+        """Elegir la mejor dirección perpendicular para acercarse al objetivo"""
+        best_direction = None
+        min_distance_after_move = float('inf')
+        
+        for direction in perpendicular_directions:
+            if self._can_move_in_direction(direction):
+                # Calcular posición después del movimiento
+                dx, dy = self.directions[direction]
+                future_x = self.x + dx * self.speed
+                future_y = self.y + dy * self.speed
+                
+                # Calcular distancia al objetivo desde esa posición
+                distance_to_target = math.sqrt(
+                    (future_x - target_x)**2 + (future_y - target_y)**2
+                )
+                
+                if distance_to_target < min_distance_after_move:
+                    min_distance_after_move = distance_to_target
+                    best_direction = direction
+        
+        return best_direction
+
+    def _start_targeted_obstacle_avoidance(self, blocked_direction, target_x, target_y):
+        """Iniciar modo de evitación de obstáculos hacia un objetivo específico"""
+        self.obstacle_avoidance_mode = True
+        self.obstacle_direction = blocked_direction
+        self.avoidance_steps = 0
+        self.max_avoidance_steps = 15  # Más pasos para objetivos específicos
+        self.avoidance_target_x = target_x
+        self.avoidance_target_y = target_y
     
     def _get_direction_to_position(self, target_x, target_y):
         """Obtener dirección hacia una posición específica"""
@@ -1151,9 +1549,82 @@ class Bot:
         self.is_charging = distance < config.CHARGING_STATION_SIZE // 2
     
     def _move_to_charging_station(self):
-        """Mover hacia la estación de carga"""
+        """Mover hacia la estación de carga con navegación inteligente"""
         station_center = self._get_charging_station_center()
-        self._move_to_position(station_center[0], station_center[1])
+        # Guardar referencia al environment para validación de movimientos
+        self.current_environment = getattr(self, 'current_environment', None)
+        success = self._move_to_position(station_center[0], station_center[1])
+        
+        # Si no pudo moverse y no está en modo de evitación, forzar búsqueda de ruta alternativa
+        if not success and not self._is_in_obstacle_avoidance_mode():
+            self._force_charging_navigation(station_center[0], station_center[1])
+            return False  # Indicar que tuvo que usar navegación forzada
+        
+        return success
+    
+    def _force_charging_navigation(self, target_x, target_y):
+        """Navegación forzada hacia la estación de carga cuando está completamente bloqueado"""
+        # Buscar la dirección con más espacio libre hacia la estación
+        best_direction = None
+        best_score = -1
+        
+        for direction in range(4):
+            if self._can_move_in_direction(direction):
+                # Calcular score basado en acercamiento al objetivo y espacio libre
+                dx, dy = self.directions[direction]
+                future_x = self.x + dx * self.speed
+                future_y = self.y + dy * self.speed
+                
+                # Distancia al objetivo (menor es mejor)
+                distance_to_target = math.sqrt((future_x - target_x)**2 + (future_y - target_y)**2)
+                
+                # Espacio libre en esa dirección (más es mejor)
+                free_space = self._calculate_free_space_in_direction(direction)
+                
+                # Score combinado (priorizar llegar al objetivo pero considerando espacio libre)
+                score = free_space * 10 - distance_to_target * 0.1
+                
+                if score > best_score:
+                    best_score = score
+                    best_direction = direction
+        
+        if best_direction is not None:
+            self.current_direction = best_direction
+            self._try_move()
+
+    def _emergency_charging_navigation(self):
+        """Navegación de emergencia cuando está completamente bloqueado para llegar a cargar"""
+        station_center = self._get_charging_station_center()
+        
+        # Verificar primero si está tocando un obstáculo
+        if self._is_touching_obstacle():
+            self._escape_from_contact_with_obstacle()
+            return
+        
+        # Estrategia 1: Moverse hacia cualquier área más abierta primero
+        most_open_direction = self._find_most_open_direction()
+        if most_open_direction is not None:
+            self.current_direction = most_open_direction
+            if self._try_move():
+                return
+        
+        # Estrategia 2: Movimiento aleatorio para cambiar de posición
+        available_directions = []
+        for direction in range(4):
+            if self._can_move_in_direction(direction):
+                available_directions.append(direction)
+        
+        if available_directions:
+            self.current_direction = random.choice(available_directions)
+            self._try_move()
+        else:
+            # Estrategia 3: Si realmente no puede moverse, usar separación forzada
+            self._force_separation_from_obstacle()
+        
+        # Estrategia 4: Si aún no funciona, resetear sistema de evitación
+        self._exit_obstacle_avoidance_mode()
+        self.stuck_counter = 0
+        self.direction_history = []
 
     def reset(self):
         """Reiniciar el robot a su estado inicial"""
@@ -1167,7 +1638,12 @@ class Bot:
         # Reiniciar sistema anti-rebote
         self.direction_history = []
         self.stuck_counter = 0
-        # self.movement_variation = 0  # Variable no utilizada - deshabilitada
+        
+        # Reiniciar sistema de evitación de obstáculos
+        self.obstacle_avoidance_mode = False
+        self.obstacle_direction = None
+        self.avoidance_steps = 0
+        self.charging_blocked_counter = 0
         
         # Reiniciar batería y estados
         self.battery = config.ROBOT_BATTERY_MAX

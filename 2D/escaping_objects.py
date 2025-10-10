@@ -69,12 +69,15 @@ class EscapeStrategy:
 class EscapingObject:
     """Objeto fugitivo inteligente que escapa del robot"""
     
-    def __init__(self, x: float, y: float, object_id: int):
+    def __init__(self, x: float, y: float, object_id: int, environment=None):
         # Posición y movimiento
         self.x = x
         self.y = y
         self.object_id = object_id
         self.radius = config.GOAL_RADIUS
+        
+        # Referencia al ambiente para verificar obstáculos
+        self.environment = environment
         
         # Propiedades de escape
         self.base_speed = random.uniform(1.5, 3.0)  # Velocidad más moderada
@@ -285,8 +288,8 @@ class EscapingObject:
         
         return vel
     
-    def avoid_walls(self, vel_x: float, vel_y: float) -> Tuple[float, float]:
-        """Evitar chocar con las paredes del área de juego manteniendo movimiento"""
+    def avoid_walls_and_obstacles(self, vel_x: float, vel_y: float) -> Tuple[float, float]:
+        """Evitar chocar con las paredes del área de juego y obstáculos manteniendo movimiento"""
         # Distancia a las paredes
         dist_to_left = self.x - self.frame_left
         dist_to_right = self.frame_right - self.x
@@ -313,6 +316,47 @@ class EscapingObject:
         # Evitar pared inferior
         if dist_to_bottom < wall_avoid_distance and vel_y > 0:
             vel_y = -abs(vel_y)  # Rebotar hacia arriba
+        
+        # NUEVA FUNCIONALIDAD: Evitar obstáculos si el ambiente está disponible
+        if self.environment and hasattr(self.environment, 'obstacles'):
+            obstacle_avoid_distance = 35  # Distancia de evitación de obstáculos
+            
+            for obstacle in self.environment.obstacles:
+                # Calcular distancia al obstáculo
+                obstacle_center_x = obstacle['x'] + obstacle['size'] // 2
+                obstacle_center_y = obstacle['y'] + obstacle['size'] // 2
+                
+                dx = self.x - obstacle_center_x
+                dy = self.y - obstacle_center_y
+                distance_to_obstacle = math.sqrt(dx*dx + dy*dy)
+                
+                # Si está cerca del obstáculo
+                if distance_to_obstacle < obstacle_avoid_distance + obstacle['size'] // 2:
+                    # Calcular fuerza de repulsión
+                    if distance_to_obstacle > 0:
+                        repulsion_force = 1.0 - (distance_to_obstacle / (obstacle_avoid_distance + obstacle['size'] // 2))
+                        
+                        # Dirección de repulsión (alejarse del obstáculo)
+                        repulsion_x = (dx / distance_to_obstacle) * repulsion_force * original_speed * 0.8
+                        repulsion_y = (dy / distance_to_obstacle) * repulsion_force * original_speed * 0.8
+                        
+                        # Aplicar repulsión
+                        vel_x += repulsion_x
+                        vel_y += repulsion_y
+                
+                # Verificar colisión directa con obstáculo
+                next_x = self.x + vel_x
+                next_y = self.y + vel_y
+                
+                if self.environment.check_collision_with_obstacles(next_x, next_y, self.radius * 2):
+                    # Si hay colisión, cambiar dirección completamente
+                    # Calcular dirección perpendicular al obstáculo
+                    if abs(dx) > abs(dy):
+                        vel_x = -vel_x if dx > 0 else abs(vel_x)  # Rebotar horizontalmente
+                        vel_y += random.uniform(-original_speed*0.3, original_speed*0.3)  # Variación vertical
+                    else:
+                        vel_y = -vel_y if dy > 0 else abs(vel_y)  # Rebotar verticalmente
+                        vel_x += random.uniform(-original_speed*0.3, original_speed*0.3)  # Variación horizontal
         
         # Mantener la velocidad original para evitar que se vuelva muy lento
         current_speed = math.sqrt(vel_x**2 + vel_y**2)
@@ -352,8 +396,8 @@ class EscapingObject:
                 escape_vel = self.calculate_escape_velocity(robot_x, robot_y)
                 self.velocity_x, self.velocity_y = escape_vel
                 
-                # Evitar paredes
-                self.velocity_x, self.velocity_y = self.avoid_walls(self.velocity_x, self.velocity_y)
+                # Evitar paredes PERO manteniendo movimiento
+                self.velocity_x, self.velocity_y = self.avoid_walls_and_obstacles(self.velocity_x, self.velocity_y)
                 
                 self.is_escaping = True
             else:
@@ -377,12 +421,12 @@ class EscapingObject:
                 self.velocity_x = math.cos(angle) * min_speed
                 self.velocity_y = math.sin(angle) * min_speed
             
-            # Evitar paredes PERO manteniendo movimiento
-            self.velocity_x, self.velocity_y = self.avoid_walls(self.velocity_x, self.velocity_y)
+            # Evitar paredes Y OBSTÁCULOS PERO manteniendo movimiento
+            self.velocity_x, self.velocity_y = self.avoid_walls_and_obstacles(self.velocity_x, self.velocity_y)
             
-            # TRIPLE VERIFICACIÓN - verificar que después de avoid_walls sigue moviéndose
+            # TRIPLE VERIFICACIÓN - verificar que después de avoid_walls_and_obstacles sigue moviéndose
             final_velocity = math.sqrt(self.velocity_x**2 + self.velocity_y**2)
-            if final_velocity < 0.3:  # Si avoid_walls lo detuvo, corregir
+            if final_velocity < 0.3:  # Si avoid_walls_and_obstacles lo detuvo, corregir
                 if abs(self.velocity_x) < 0.15:
                     self.velocity_x = random.choice([-0.8, 0.8]) * self.base_speed
                 if abs(self.velocity_y) < 0.15:
@@ -446,10 +490,11 @@ class EscapingObject:
 class EscapingObjectManager:
     """Administrador de objetos fugitivos con threading"""
     
-    def __init__(self, num_objects: int = 6):  # Menos objetos por defecto
+    def __init__(self, num_objects: int = 6, environment=None):  # Menos objetos por defecto
         self.objects: List[EscapingObject] = []
         self.num_objects = num_objects
         self.robot_position = (0, 0)
+        self.environment = environment  # Referencia al ambiente para obstáculos
         
         # Threading
         self.update_thread = None
@@ -463,12 +508,25 @@ class EscapingObjectManager:
         self._generate_objects()
     
     def _generate_objects(self):
-        """Generar objetos fugitivos en posiciones aleatorias"""
-        for i in range(self.num_objects):
+        """Generar objetos fugitivos en posiciones aleatorias que no colisionen con obstáculos"""
+        attempts = 0
+        max_attempts = 100
+        
+        while len(self.objects) < self.num_objects and attempts < max_attempts:
             x = random.uniform(config.FRAME_START[0] + 50, config.FRAME_END[0] - 50)
             y = random.uniform(config.FRAME_START[1] + 50, config.FRAME_END[1] - 50)
-            obj = EscapingObject(x, y, i)
-            self.objects.append(obj)
+            
+            # Verificar que no colisione con obstáculos si el ambiente está disponible
+            collision = False
+            if self.environment and hasattr(self.environment, 'check_collision_with_obstacles'):
+                collision = self.environment.check_collision_with_obstacles(x, y, config.GOAL_RADIUS * 2)
+            
+            # Si no hay colisión, crear el objeto
+            if not collision:
+                obj = EscapingObject(x, y, len(self.objects), self.environment)
+                self.objects.append(obj)
+            
+            attempts += 1
     
     def start_threading(self):
         """Iniciar actualización en hilo separado"""

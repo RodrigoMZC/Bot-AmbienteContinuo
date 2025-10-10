@@ -33,7 +33,8 @@ class RobotSimulator:
         self.ui = UI()
         
         # TODOS los objetos son fugitivos ahora - reemplazar objetos estáticos
-        self.escaping_objects = EscapingObjectManager(num_objects=10)  # Mismo número que antes
+        # Pasar referencia del ambiente para detección de obstáculos
+        self.escaping_objects = EscapingObjectManager(num_objects=10, environment=self.environment)
         self.escaping_objects.start_threading()
         
     def handle_events(self):
@@ -73,7 +74,8 @@ class RobotSimulator:
         self.bot.reset()
         self.environment.reset()
         
-        # Reiniciar objetos fugitivos
+        # Reiniciar objetos fugitivos con referencia al ambiente
+        self.escaping_objects.environment = self.environment
         self.escaping_objects.reset()
         self.escaping_objects.start_threading()
     
